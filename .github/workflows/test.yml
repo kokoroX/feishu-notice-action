@@ -1,6 +1,7 @@
 name: Test
 
 on:
+  pull_request:
   push:
     branches:
       - "main"
@@ -10,17 +11,34 @@ env:
   ENVIROMENT_NAME: kokoro 测试环境
 
 jobs:
-  test-send-notice:
+  unit-test:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Run payload builder unit tests
+        run: node --test tests/build-payload.test.js
+
+  test-send-notice:
+    if: ${{ github.event_name == 'push' }}
+    needs: [unit-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - uses: kokoroX/get-version-action@main
         id: get-version
 
-      - uses: kokoroX/feishu-notice-action@main
+      - uses: ./
         with:
           notice-title: ${{ env.SERVICE_NAME }} 服务发布测试通知
           notice-color: green
           button-text: 查看 Actions
           button-link: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           webhook-url: ${{ secrets.FEISHU_WEBHOOK_URL }}
-          notice-markdown: "**服务：${{ env.SERVICE_NAME }}\n结果：SUCCESS\n环境：${{ env.ENVIROMENT_NAME }}\n版本：${{ steps.get-version.outputs.version }}**"
+          notice-markdown: |
+            **服务**：${{ env.SERVICE_NAME }}
+            **结果**：SUCCESS
+            **环境**：${{ env.ENVIROMENT_NAME }}
+            **版本**：${{ steps.get-version.outputs.version }}

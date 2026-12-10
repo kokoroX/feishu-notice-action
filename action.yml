@@ -8,36 +8,90 @@ inputs:
     description: 消息卡片颜色
     required: true
   button-text:
-    description: 按钮文本
-    required: true
+    description: 主按钮文本
+    required: false
+    default: ''
   button-link:
-    description: 按钮链接
-    required: true
+    description: 主按钮链接
+    required: false
+    default: ''
+  secondary-button-text:
+    description: 次按钮文本
+    required: false
+    default: ''
+  secondary-button-link:
+    description: 次按钮链接
+    required: false
+    default: ''
   webhook-url:
     description: 飞书消息通知 webhook url
     required: true
   notice-markdown:
     description: 消息 markdown 内容
     required: true
+  notice-message:
+    description: 附加消息内容（显式传入时优先于 commit/release 自动提取）
+    required: false
+    default: ''
+  auto-message:
+    description: 是否自动从 commit message 或 release body 提取附加消息
+    required: false
+    default: 'true'
+  message-max-length:
+    description: 附加消息最大字符数（默认 1000）
+    required: false
+    default: '1000'
+  note-text:
+    description: 顶部时间行附加备注文本（如仓库名）
+    required: false
+    default: ''
 runs:
   using: "composite"
   steps:
     - id: send-notice
       env:
         NOTICE_COLOR: ${{ inputs.notice-color }}
+        NOTICE_TITLE: ${{ inputs.notice-title }}
+        NOTICE_MARKDOWN: ${{ inputs.notice-markdown }}
+        NOTICE_MESSAGE: ${{ inputs.notice-message }}
+        AUTO_MESSAGE: ${{ inputs.auto-message }}
+        MESSAGE_MAX_LENGTH: ${{ inputs.message-max-length }}
+        NOTE_TEXT: ${{ inputs.note-text }}
         BUTTON_TEXT: ${{ inputs.button-text }}
         BUTTON_LINK: ${{ inputs.button-link }}
+        SECONDARY_BUTTON_TEXT: ${{ inputs.secondary-button-text }}
+        SECONDARY_BUTTON_LINK: ${{ inputs.secondary-button-link }}
         WEBHOOK_URL: ${{ inputs.webhook-url }}
-        COMMIT_MESSAGE: ${{ toJSON(github.event.head_commit.message || github.event.workflow_run.head_commit.message) }}
-        NOTICE_TITLE: "${{ inputs.notice-title }}"
-        NOTICE_MARKDOWN: ${{ toJSON(inputs.notice-markdown) }}
+        HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        WORKFLOW_RUN_COMMIT_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
+        RELEASE_BODY: ${{ github.event.release.body }}
+        RELEASE_URL: ${{ github.event.release.html_url }}
+        ACTION_PATH: ${{ github.action_path }}
       run: |
-          export TZ='Asia/Shanghai'
-          DATE_TIME=$(date +'%Y-%m-%d %H:%M:%S')
-          curl -X POST "${WEBHOOK_URL}" \
-          --header 'Content-Type: application/json' \
-          --data-raw "$(cat <<EOF
-          {"msg_type":"interactive","card":{"config":{"wide_screen_mode":true},"elements":[{"tag":"note","elements":[{"tag":"plain_text","content":"${DATE_TIME}"}]},{"tag":"markdown","content":${NOTICE_MARKDOWN}},{"tag":"hr"},{"tag":"div","text":{"content":${COMMIT_MESSAGE},"tag":"plain_text"}},{"tag":"hr"},{"tag":"action","actions":[{"tag":"button","text":{"tag":"plain_text","content":"${BUTTON_TEXT}"},"type":"primary","multi_url":{"url":"${BUTTON_LINK}","pc_url":"","android_url":"","ios_url":""}}]}],"header":{"template":"${NOTICE_COLOR}","title":{"content":"${NOTICE_TITLE}","tag":"plain_text"}}}}
-          EOF
-          )"
+        set -euo pipefail
+        webhook_trimmed="$(printf '%s' "${WEBHOOK_URL:-}" | tr -d '[:space:]')"
+        if [[ -z "$webhook_trimmed" ]]; then
+          echo "::warning::webhook-url is empty; skipping Feishu notice"
+          exit 0
+        fi
+
+        payload="$(node "${ACTION_PATH}/scripts/build-payload.js")"
+        response="$(curl -fsS --max-time 15 -X POST "${WEBHOOK_URL}" \
+          -H 'Content-Type: application/json' \
+          --data-raw "${payload}")"
+
+        node -e '
+          const raw = process.argv[1];
+          let parsed;
+          try {
+            parsed = JSON.parse(raw);
+          } catch (err) {
+            console.error("Invalid Feishu response JSON:", raw);
+            process.exit(1);
+          }
+          if (parsed.code !== 0 && parsed.StatusCode !== 0) {
+            console.error("Feishu webhook returned error:", raw);
+            process.exit(1);
+          }
+        ' "$response"
       shell: bash
